@@ -782,8 +782,7 @@ bool RandomItemMgr::CanEquipArmor(uint8 clazz, uint32 level, ItemTemplate const*
     }
 
     /*
-     * 布甲(Cloth) 职业：法师/牧师/术士没有强制约束（走 else 分支到此处），
-     * 他们只能穿布甲（和披风）。
+     * 布甲(Cloth) 职业：法师/牧师/术士只允许穿布甲和披风。
      */
     if (clazz == CLASS_PRIEST || clazz == CLASS_MAGE || clazz == CLASS_WARLOCK)
     {
@@ -791,11 +790,11 @@ bool RandomItemMgr::CanEquipArmor(uint8 clazz, uint32 level, ItemTemplate const*
             return false;
     }
 
-    /**
-     * 死亡骑士职业，只能穿板甲和披风
+    /*
+     * 死亡骑士：起始等级55级，不经过锁甲/皮甲过渡阶段，直接需要板甲约束。
      * 
      */
-    if (clazz == CLASS_DEATHKNIGHT)
+    if (clazz == CLASS_DEATH_KNIGHT)
     {
         if (proto->SubClass != ITEM_SUBCLASS_ARMOR_PLATE && proto->InventoryType != INVTYPE_CLOAK)
             return false;
