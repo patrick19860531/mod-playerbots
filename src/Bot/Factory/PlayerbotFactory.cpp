@@ -352,6 +352,7 @@ void PlayerbotFactory::Randomize(bool incremental)
 
     pmo = sPerfMonitor.start(PERF_MON_RNDBOT, "PlayerbotFactory_Equip");
     LOG_DEBUG("playerbots", "Initializing equipmemt...");
+    /* 装备持久化检查：equipmentPersistence=true 且等级达标时跳过装备初始化 */
     if (!incremental || !sPlayerbotAIConfig.equipmentPersistence ||
         bot->GetLevel() < sPlayerbotAIConfig.equipmentPersistenceLevel)
     {
@@ -1704,6 +1705,22 @@ void Shuffle(std::vector<uint32>& items)
 //     }
 // }
 
+/*
+ * 初始化装备选择 —— 在Bot首次创建或刷新时，使用 StatsWeightCalculator 从候选装备池中
+ * 为每个槽位选择分数最高的装备。
+ *
+ * 流程：
+ *   1. 遍历 initSlotsOrder 中的每个装备槽位
+ *   2. 从 RandomItemMgr 获取该等级/槽位的候选装备池
+ *   3. 用 StatsWeightCalculator 计算每件装备的分数
+ *   4. 选择 bestScoreForSlot 最高的装备
+ *   5. 增量更新时（非持久化模式或等级低于持久化门槛），使用 1.2 倍阈值：
+ *      仅当 bestScoreForSlot ≥ 1.2 × oldScore 时才替换
+ *
+ * 装备持久化（equipmentPersistence）：
+ *   - equipmentPersistence=true 且等级达标时，InitEquipment 被完全跳过以保留现有装备
+ *   - equipmentPersistence=false 或等级低于门槛时，增量更新使用 1.2 倍保护阈值
+ */
 void PlayerbotFactory::InitEquipment(bool incremental, bool second_chance)
 {
     if (incremental && !sPlayerbotAIConfig.incrementalGearInit)
@@ -1756,6 +1773,7 @@ void PlayerbotFactory::InitEquipment(bool incremental, bool second_chance)
     uint32 blevel = bot->GetLevel();
     int32 delta = std::min(blevel, 10u);
 
+    /* 创建评分计算器，用于对各槽位候选装备评分 */
     StatsWeightCalculator calculator(bot);
     for (int32 slot : initSlotsOrder)
     {
@@ -1862,6 +1880,7 @@ void PlayerbotFactory::InitEquipment(bool incremental, bool second_chance)
 
         float bestScoreForSlot = -1;
         uint32 bestItemForSlot = 0;
+        /* 对候选装备池中所有物品评分，选择分数最高者 */
         for (int index = 0; index < ids.size(); index++)
         {
             uint32 newItemId = ids[index];
@@ -1892,6 +1911,7 @@ void PlayerbotFactory::InitEquipment(bool incremental, bool second_chance)
             continue;
         }
 
+        /* 增量更新：仅当新装备分数 ≥ 1.2 × 旧装备分数才替换（保护已有装备） */
         if (incremental && oldItem)
         {
             float old_score = calculator.CalculateItem(oldItem->GetEntry(), oldItem->GetItemRandomPropertyId());
@@ -1956,6 +1976,7 @@ void PlayerbotFactory::InitEquipment(bool incremental, bool second_chance)
 
             float bestScoreForSlot = -1;
             uint32 bestItemForSlot = 0;
+            /* 二次机会流程：从候选装备池中评分选择最优装备 */
             for (int index = 0; index < ids.size(); index++)
             {
                 uint32 newItemId = ids[index];
@@ -3016,6 +3037,7 @@ void PlayerbotFactory::InitAmmo()
     bot->SetAmmo(entry);
 }
 
+/* 品质/等级混合倍率：将物品等级和品质综合计算为一个倍率值 */
 uint32 PlayerbotFactory::CalcMixedGearScore(uint32 gs, uint32 quality)
 {
     return gs * PlayerbotAI::GetItemScoreMultiplier(ItemQualities(quality));

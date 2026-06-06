@@ -237,6 +237,29 @@ ItemUsage ItemUsageValue::Calculate()
     return ITEM_USAGE_NONE;
 }
 
+/*
+ * 核心装备比对方法 —— 判断一件装备是否应该被Bot装备、替换或忽略。
+ *
+ * 前置检查：
+ *   1. Bot能否使用该物品（职业/等级检查）
+ *   2. 物品是否可装备（不是 INVTYPE_NON_EQUIP）
+ *   3. 唯一装备冲突检查：已穿戴的唯一装备不再考虑
+ *   4. 箭袋/弹药包：仅猎人才需要
+ *   5. 容器：仅替换比当前最小背包更大的背包
+ *   6. 武器/护甲精通检查：通过 sRandomItemMgr 验证
+ *
+ * 分数比对（重要差异）：
+ *   - 临时禁用 StatsWeightCalculator 的套装奖励和溢出惩罚
+ *   - 即仅基于基础属性权重 + 物品类型惩罚 + 插槽奖励 + 品质/等级混合来比较
+ *   - 新分数 > 旧分数 × equipUpgradeThreshold（默认1.1）才替换
+ *
+ * 双槽位处理（戒指/饰品/武器）：
+ *   - 戒指/饰品：两边都满时替换分数较低者
+ *   - 双手武器：优先对比主手，再对比副手
+ *   - 泰坦之握：非斧/锤/剑的双手武器不装备
+ *
+ * 护甲子类型优先判定：新物品护甲子类型需 ≥ 旧物品（板>锁>皮>布）
+ */
 ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto, int32 randomPropertyId)
 {
     if (bot->BotCanUseItem(itemProto) != EQUIP_ERR_OK)
@@ -304,7 +327,7 @@ ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto, 
     }
 
     bool shouldEquip = false;
-    // uint32 statWeight = sRandomItemMgr.GetLiveStatWeight(bot, itemProto->ItemId);
+    /* 创建临时评分计算器，禁用套装奖励和溢出惩罚 */
     StatsWeightCalculator calculator(bot);
     calculator.SetItemSetBonus(false);
     calculator.SetOverflowPenalty(false);
@@ -333,6 +356,7 @@ ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto, 
         }
     }
 
+    /* 戒指/饰品存在两个槽位，需要检查两边 */
     if (dstSlot == EQUIPMENT_SLOT_FINGER1 || dstSlot == EQUIPMENT_SLOT_TRINKET1)
     {
         possibleSlots = 2;
@@ -342,6 +366,7 @@ ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto, 
     bool have2HWeapon = false;
     bool isValidTGWeapon = false;
 
+    /* 武器双槽位检查（双持/泰坦之握） */
     if (dstSlot == EQUIPMENT_SLOT_MAINHAND)
     {
         Item* currentWeapon = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND);
@@ -448,6 +473,7 @@ ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto, 
             switch (itemProto->Class)
             {
                 case ITEM_CLASS_ARMOR:
+                    /* 护甲子类型优先判定：新装备护甲子类型需 ≥ 旧装备（板>锁>皮>布） */
                     if (oldItemProto->SubClass <= itemProto->SubClass)
                     {
                         // Need to add some logic to check second slot before returning, but as it happens, all three of these

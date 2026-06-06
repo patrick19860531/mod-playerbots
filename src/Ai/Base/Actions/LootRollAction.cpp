@@ -13,6 +13,22 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 
+/*
+ * 战利品Roll判定 —— Bot决定需求/贪婪/放弃。
+ *
+ * 对于武器和护甲，根据 ItemUsage 决定：
+ *   - ITEM_USAGE_EQUIP / REPLACE / BAD_EQUIP → NEED（需求）
+ *   - 其他有用用途（SKILL/USE/DISENCHANT/AH/VENDOR） → GREED（贪婪）
+ *   - NONE → PASS（放弃）
+ *
+ * 护甲代币特殊处理：
+ *   护甲代币（Class=MISC, SubClass=JUNK, Quality=EPIC）通过 CanBotUseToken 单独判定
+ *
+ * LootRollLevel 配置控制：
+ *   - 0: 一律放弃（PASS）
+ *   - 1: 需求降级为贪婪，贪婪降级为放弃（保守模式）
+ *   - 2: 按上述正常逻辑（默认）
+ */
 bool LootRollAction::Execute(Event event)
 {
     Group* group = bot->GetGroup();

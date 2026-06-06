@@ -362,8 +362,8 @@ std::string const ChatHelper::FormatQuest(Quest const* quest)
     QuestLocale const* locale = sObjectMgr->GetQuestLocale(quest->GetQuestId());
     std::string questTitle;
 
-    if (locale && locale->Title.size() > sWorld->GetDefaultDbcLocale())
-        questTitle = locale->Title[sWorld->GetDefaultDbcLocale()];
+    if (locale && locale->Title.size() > LOCALE_zhCN)
+        questTitle = locale->Title[LOCALE_zhCN];
 
     if (questTitle.empty())
         questTitle = quest->GetTitle();
@@ -433,8 +433,8 @@ std::string const ChatHelper::FormatItem(ItemTemplate const* proto, uint32 count
     std::string itemName;
     const ItemLocale* locale = sObjectMgr->GetItemLocale(proto->ItemId);
 
-    if (locale && locale->Name.size() > sWorld->GetDefaultDbcLocale())
-        itemName = locale->Name[sWorld->GetDefaultDbcLocale()];
+    if (locale && locale->Name.size() > LOCALE_zhCN)
+        itemName = locale->Name[LOCALE_zhCN];
 
     if (itemName.empty())
         itemName = proto->Name1;

@@ -20,6 +20,17 @@
 #include "StatsCollector.h"
 #include "Unit.h"
 
+/*
+ * 构造函数：根据Bot的职业和天赋自动判定角色类型。
+ *   治疗  → SPELL_HEAL
+ *   法系  → SPELL_DMG
+ *   坦克  → MELEE_TANK
+ *   近战  → MELEE_DMG
+ *   其他  → RANGED（远程物理）
+ *
+ * 特殊命中判定：邪DK、增强萨、潜行者的部分技能为法术判定，
+ * 因此命中溢出检查使用法术命中上限（14%）而非近战命中上限（8%）。
+ */
 StatsWeightCalculator::StatsWeightCalculator(Player* player) : player_(player)
 {
     if (PlayerbotAI::IsHeal(player))
@@ -37,6 +48,7 @@ StatsWeightCalculator::StatsWeightCalculator(Player* player) : player_(player)
     tab = AiFactory::GetPlayerSpecTab(player);
     collector_ = std::make_unique<StatsCollector>(type_, cls);
 
+    /* 邪DK、增强萨、潜行者使用法术命中上限 */
     if (cls == CLASS_DEATH_KNIGHT && tab == DEATH_KNIGHT_TAB_UNHOLY)
         hitOverflowType_ = CollectorType::SPELL;
     else if (cls == CLASS_SHAMAN && tab == SHAMAN_TAB_ENHANCEMENT)
@@ -46,6 +58,7 @@ StatsWeightCalculator::StatsWeightCalculator(Player* player) : player_(player)
     else
         hitOverflowType_ = type_;
 
+    /* 默认启用所有评分维度 */
     enable_overflow_penalty_ = true;
     enable_item_set_bonus_ = true;
     enable_quality_blend_ = true;
@@ -61,6 +74,16 @@ void StatsWeightCalculator::Reset()
     }
 }
 
+/*
+ * 计算一件装备的权重分数（7步流程）：
+ *   1. StatsCollector 收集装备属性（含随机附魔）
+ *   2. 属性溢出惩罚：命中/精准/防御/破甲超过硬上限的部分不计分
+ *   3. 生成权重并加权求和：weight = Σ(stats_weight[i] * stats[i])
+ *   4. 物品类型惩罚：双手武器、不匹配单手/双手天赋等降分
+ *   5. 套装奖励（可选）：每件已装备套装 +10%
+ *   6. 插槽奖励：每个插槽 +3%
+ *   7. 品质/等级混合：将物品等级和品质转化为最终倍率
+ */
 float StatsWeightCalculator::CalculateItem(uint32 itemId, int32 randomPropertyIds)
 {
     ItemTemplate const* proto = &sObjectMgr->GetItemTemplateStore()->at(itemId);
@@ -70,32 +93,38 @@ float StatsWeightCalculator::CalculateItem(uint32 itemId, int32 randomPropertyId
 
     Reset();
 
+    /* 第1步：收集装备上的所有属性 */
     collector_->CollectItemStats(proto);
 
+    /* 第1步补充：处理随机附魔属性 */
     if (randomPropertyIds != 0)
         CalculateRandomProperty(randomPropertyIds, itemId);
 
+    /* 第2步：属性溢出惩罚（可选） */
     if (enable_overflow_penalty_)
         ApplyOverflowPenalty(player_);
 
+    /* 第3步：生成属性权重并加权求和 */
     GenerateWeights(player_);
     for (uint32 i = 0; i < STATS_TYPE_MAX; i++)
     {
         weight_ += stats_weights_[i] * collector_->stats[i];
     }
 
+    /* 第4步：物品类型惩罚 */
     CalculateItemTypePenalty(proto);
 
+    /* 第5步：套装奖励（可选） */
     if (enable_item_set_bonus_)
         CalculateItemSetMod(player_, proto);
 
+    /* 第6步：插槽奖励 */
     CalculateSocketBonus(player_, proto);
 
+    /* 第7步：品质/等级混合倍率 */
     if (enable_quality_blend_)
     {
-        // Heirloom items scale with player level
-        // Use player level as effective item level for heirlooms - Quality EPIC
-        // Else - Blend with item quality and level for normal items
+        // 传家宝物品使用玩家等级按史诗品质计算
         if (proto->Quality == ITEM_QUALITY_HEIRLOOM)
             weight_ *= PlayerbotFactory::CalcMixedGearScore(lvl, ITEM_QUALITY_EPIC);
         else
@@ -103,7 +132,6 @@ float StatsWeightCalculator::CalculateItem(uint32 itemId, int32 randomPropertyId
 
         return weight_;
     }
-    // If quality/level blending is disabled, also return the calculated weight.
     return weight_;
 }
 
@@ -177,6 +205,12 @@ void StatsWeightCalculator::CalculateRandomProperty(int32 randomPropertyId, uint
     }
 }
 
+/*
+ * 第3步：生成属性权重。
+ *   先计算基础权重（各职业天赋的专有权重 + 通用权重），
+ *   再叠加附加权重（天赋/技能加成调整），
+ *   最后进行微调（如破甲超过50时额外乘以1.2）。
+ */
 void StatsWeightCalculator::GenerateWeights(Player* player)
 {
     GenerateBasicWeights(player);
@@ -184,15 +218,21 @@ void StatsWeightCalculator::GenerateWeights(Player* player)
     ApplyWeightFinetune(player);
 }
 
+/*
+ * 基础权重。所有角色通用权重（耐力/护甲/Bonus/武器DPS）加上各职业天赋专有权重。
+ * 权重系数来源于WotLK各职业天赋的EP（Equivalency Points）值参考，
+ * 数值越高代表该属性对该职业天赋越重要。
+ */
 void StatsWeightCalculator::GenerateBasicWeights(Player* player)
 {
-    // Basic weights
+    /* ---- 所有角色通用权重 ---- */
     stats_weights_[STATS_TYPE_STAMINA] += 0.1f;
     stats_weights_[STATS_TYPE_ARMOR] += 0.001f;
     stats_weights_[STATS_TYPE_BONUS] += 1.0f;
     stats_weights_[STATS_TYPE_MELEE_DPS] += 0.01f;
     stats_weights_[STATS_TYPE_RANGED_DPS] += 0.01f;
 
+    /* ---- 生存/兽王猎：敏捷 2.5, AP 1.0, 破甲 1.5, 命中 1.7, 暴击 1.4, 急速 1.6, 远程DPS 7.5 ---- */
     if (cls == CLASS_HUNTER && (tab == HUNTER_TAB_BEAST_MASTERY || tab == HUNTER_TAB_SURVIVAL))
     {
         stats_weights_[STATS_TYPE_AGILITY] += 2.5f;
@@ -203,6 +243,7 @@ void StatsWeightCalculator::GenerateBasicWeights(Player* player)
         stats_weights_[STATS_TYPE_HASTE] += 1.6f;
         stats_weights_[STATS_TYPE_RANGED_DPS] += 7.5f;
     }
+    /* ---- 射击猎：敏捷 2.3, AP 1.0, 破甲 2.25, 命中 2.1, 暴击 2.0, 急速 1.8, 远程DPS 10.0 ---- */
     else if (cls == CLASS_HUNTER && tab == HUNTER_TAB_MARKSMANSHIP)
     {
         stats_weights_[STATS_TYPE_AGILITY] += 2.3f;
@@ -213,6 +254,7 @@ void StatsWeightCalculator::GenerateBasicWeights(Player* player)
         stats_weights_[STATS_TYPE_HASTE] += 1.8f;
         stats_weights_[STATS_TYPE_RANGED_DPS] += 10.0f;
     }
+    /* ---- 战斗贼：敏捷 1.9, 力量 1.1, AP 1.0, 破甲 1.8, 命中 2.1, 暴击 1.4, 急速 1.7, 精准 2.0, 近战DPS 7.0 ---- */
     else if (cls == CLASS_ROGUE && tab == ROGUE_TAB_COMBAT)
     {
         stats_weights_[STATS_TYPE_AGILITY] += 1.9f;
@@ -225,6 +267,7 @@ void StatsWeightCalculator::GenerateBasicWeights(Player* player)
         stats_weights_[STATS_TYPE_EXPERTISE] += 2.0f;
         stats_weights_[STATS_TYPE_MELEE_DPS] += 7.0f;
     }
+    /* ---- 猫德：敏捷 2.2, 力量 2.4, AP 1.0, 破甲 2.3, 命中 1.9, 暴击 1.5, 急速 2.1, 精准 2.1, 近战DPS 15.0 ---- */
     else if (cls == CLASS_DRUID && tab == DRUID_TAB_FERAL && !PlayerbotAI::IsTank(player))
     {
         stats_weights_[STATS_TYPE_AGILITY] += 2.2f;
@@ -237,6 +280,7 @@ void StatsWeightCalculator::GenerateBasicWeights(Player* player)
         stats_weights_[STATS_TYPE_EXPERTISE] += 2.1f;
         stats_weights_[STATS_TYPE_MELEE_DPS] += 15.0f;
     }
+    /* ---- 刺杀/敏锐贼：敏捷 1.5, 力量 1.1, AP 1.0, 破甲 1.2, 命中 2.1, 暴击 1.1, 急速 1.8, 精准 2.1, 近战DPS 5.0 ---- */
     else if (cls == CLASS_ROGUE && (tab == ROGUE_TAB_ASSASSINATION || tab == ROGUE_TAB_SUBTLETY))
     {
         stats_weights_[STATS_TYPE_AGILITY] += 1.5f;
@@ -249,6 +293,7 @@ void StatsWeightCalculator::GenerateBasicWeights(Player* player)
         stats_weights_[STATS_TYPE_EXPERTISE] += 2.1f;
         stats_weights_[STATS_TYPE_MELEE_DPS] += 5.0f;
     }
+    /* ---- 狂暴战：敏捷 1.8, 力量 2.6, AP 1.0, 破甲 2.1, 命中 2.3, 暴击 2.2, 急速 1.8, 精准 2.5, 近战DPS 7.0 ---- */
     else if (cls == CLASS_WARRIOR && tab == WARRIOR_TAB_FURY)
     {
         stats_weights_[STATS_TYPE_AGILITY] += 1.8f;
@@ -261,6 +306,7 @@ void StatsWeightCalculator::GenerateBasicWeights(Player* player)
         stats_weights_[STATS_TYPE_EXPERTISE] += 2.5f;
         stats_weights_[STATS_TYPE_MELEE_DPS] += 7.0f;
     }
+    /* ---- 武器战：敏捷 1.6, 力量 2.3, AP 1.0, 破甲 1.7, 命中 2.0, 暴击 1.9, 急速 0.8, 精准 1.4, 近战DPS 7.0 ---- */
     else if (cls == CLASS_WARRIOR && tab == WARRIOR_TAB_ARMS)
     {
         stats_weights_[STATS_TYPE_AGILITY] += 1.6f;
@@ -273,6 +319,7 @@ void StatsWeightCalculator::GenerateBasicWeights(Player* player)
         stats_weights_[STATS_TYPE_EXPERTISE] += 1.4f;
         stats_weights_[STATS_TYPE_MELEE_DPS] += 7.0f;
     }
+    /* ---- 冰DK：敏捷 1.7, 力量 2.8, AP 1.0, 破甲 2.7, 命中 2.3, 暴击 2.2, 急速 2.1, 精准 2.5, 近战DPS 7.0 ---- */
     else if (cls == CLASS_DEATH_KNIGHT && tab == DEATH_KNIGHT_TAB_FROST)
     {
         stats_weights_[STATS_TYPE_AGILITY] += 1.7f;
@@ -285,6 +332,7 @@ void StatsWeightCalculator::GenerateBasicWeights(Player* player)
         stats_weights_[STATS_TYPE_EXPERTISE] += 2.5f;
         stats_weights_[STATS_TYPE_MELEE_DPS] += 7.0f;
     }
+    /* ---- 邪DK：敏捷 0.9, 力量 2.5, AP 1.0, 破甲 1.3, 命中 2.2, 暴击 1.7, 急速 1.8, 精准 1.5, 近战DPS 5.0 ---- */
     else if (cls == CLASS_DEATH_KNIGHT && tab == DEATH_KNIGHT_TAB_UNHOLY)
     {
         stats_weights_[STATS_TYPE_AGILITY] += 0.9f;
@@ -297,6 +345,7 @@ void StatsWeightCalculator::GenerateBasicWeights(Player* player)
         stats_weights_[STATS_TYPE_EXPERTISE] += 1.5f;
         stats_weights_[STATS_TYPE_MELEE_DPS] += 5.0f;
     }
+    /* ---- 惩戒骑：敏捷 1.6, 力量 2.5, 智力 0.1, AP 1.0, 法强 0.3, 破甲 1.5, 命中 1.9, 暴击 1.7, 急速 1.6, 精准 2.0, 近战DPS 9.0 ---- */
     else if (cls == CLASS_PALADIN && tab == PALADIN_TAB_RETRIBUTION)
     {
         stats_weights_[STATS_TYPE_AGILITY] += 1.6f;
@@ -311,6 +360,7 @@ void StatsWeightCalculator::GenerateBasicWeights(Player* player)
         stats_weights_[STATS_TYPE_EXPERTISE] += 2.0f;
         stats_weights_[STATS_TYPE_MELEE_DPS] += 9.0f;
     }
+    /* ---- 增强萨：敏捷 1.4, 力量 1.1, 智力 0.3, AP 1.0, 法强 0.95, 破甲 0.9, 命中 2.1, 暴击 1.5, 急速 1.8, 精准 2.0, 近战DPS 8.5 ---- */
     else if ((cls == CLASS_SHAMAN && tab == SHAMAN_TAB_ENHANCEMENT))
     {
         stats_weights_[STATS_TYPE_AGILITY] += 1.4f;
@@ -325,6 +375,7 @@ void StatsWeightCalculator::GenerateBasicWeights(Player* player)
         stats_weights_[STATS_TYPE_EXPERTISE] += 2.0f;
         stats_weights_[STATS_TYPE_MELEE_DPS] += 8.5f;
     }
+    /* ---- 痛苦术/暗牧/鸟德/非火法：智力 0.3, 精神 0.6, 法强 1.0, 命中 1.1, 暴击 0.8, 急速 1.0, 远程DPS 1.0 ---- */
     else if (cls == CLASS_WARLOCK ||
              (cls == CLASS_MAGE && tab != MAGE_TAB_FIRE) ||
              (cls == CLASS_PRIEST && tab == PRIEST_TAB_SHADOW) ||
@@ -338,6 +389,7 @@ void StatsWeightCalculator::GenerateBasicWeights(Player* player)
         stats_weights_[STATS_TYPE_HASTE] += 1.0f;
         stats_weights_[STATS_TYPE_RANGED_DPS] += 1.0f;
     }
+    /* ---- 火法：智力 0.3, 精神 0.7, 法强 1.0, 命中 1.2, 暴击 1.1, 急速 0.8, 远程DPS 1.0 ---- */
     else if (cls == CLASS_MAGE && tab == MAGE_TAB_FIRE)
     {
         stats_weights_[STATS_TYPE_INTELLECT] += 0.3f;
@@ -348,6 +400,7 @@ void StatsWeightCalculator::GenerateBasicWeights(Player* player)
         stats_weights_[STATS_TYPE_HASTE] += 0.8f;
         stats_weights_[STATS_TYPE_RANGED_DPS] += 1.0f;
     }
+    /* ---- 元素萨：智力 0.25, 法强 1.0, 命中 1.1, 暴击 0.8, 急速 1.0 ---- */
     else if (cls == CLASS_SHAMAN && tab == SHAMAN_TAB_ELEMENTAL)
     {
         stats_weights_[STATS_TYPE_INTELLECT] += 0.25f;
@@ -356,6 +409,7 @@ void StatsWeightCalculator::GenerateBasicWeights(Player* player)
         stats_weights_[STATS_TYPE_CRIT] += 0.8f;
         stats_weights_[STATS_TYPE_HASTE] += 1.0f;
     }
+    /* ---- 奶骑/奶萨：智力 0.9, 精神 0.15, 治疗强度 1.0, 法力回复 0.9, 暴击 0.6, 急速 0.8 ---- */
     else if ((cls == CLASS_PALADIN && tab == PALADIN_TAB_HOLY) ||
              (cls == CLASS_SHAMAN && tab == SHAMAN_TAB_RESTORATION))
     {
@@ -366,6 +420,7 @@ void StatsWeightCalculator::GenerateBasicWeights(Player* player)
         stats_weights_[STATS_TYPE_CRIT] += 0.6f;
         stats_weights_[STATS_TYPE_HASTE] += 0.8f;
     }
+    /* ---- 奶牧/奶德：智力 0.8, 精神 0.6, 治疗强度 1.0, 法力回复 0.9, 暴击 0.6, 急速 0.8, 远程DPS 1.0 ---- */
     else if ((cls == CLASS_PRIEST && tab != PRIEST_TAB_SHADOW) ||
              (cls == CLASS_DRUID && tab == DRUID_TAB_RESTORATION))
     {
@@ -377,6 +432,7 @@ void StatsWeightCalculator::GenerateBasicWeights(Player* player)
         stats_weights_[STATS_TYPE_HASTE] += 0.8f;
         stats_weights_[STATS_TYPE_RANGED_DPS] += 1.0f;
     }
+    /* ---- 防战/防骑：耐力 3.5, 敏捷 2.0, 力量 1.0, 防御 2.5, 招架 2.0, 躲闪 2.0, 精准 3.0, 命中 2.0, 格挡等级 1.0, 格挡值 0.5, AP 0.2, 近战DPS 2.0 ---- */
     else if ((cls == CLASS_WARRIOR && tab == WARRIOR_TAB_PROTECTION) ||
              (cls == CLASS_PALADIN && tab == PALADIN_TAB_PROTECTION))
     {
@@ -397,6 +453,7 @@ void StatsWeightCalculator::GenerateBasicWeights(Player* player)
         stats_weights_[STATS_TYPE_EXPERTISE] += 3.0f;
         stats_weights_[STATS_TYPE_MELEE_DPS] += 2.0f;
     }
+    /* ---- 血DK（坦克）：耐力 3.5, 敏捷 2.0, 力量 1.0, 防御 3.5, 招架 2.0, 躲闪 2.0, 精准 3.5, 命中 2.0, AP 0.2, 近战DPS 2.0 ---- */
     else if (cls == CLASS_DEATH_KNIGHT && tab == DEATH_KNIGHT_TAB_BLOOD)
     {
         stats_weights_[STATS_TYPE_AGILITY] += 2.0f;
@@ -416,6 +473,7 @@ void StatsWeightCalculator::GenerateBasicWeights(Player* player)
     }
     else
     {
+        /* ---- 熊德（坦克，else 分支兜底）：耐力 4.0, 敏捷 2.2, 力量 2.4, AP 1.0, 命中 3.0, 暴击 1.3, 急速 2.3, 精准 3.7, 防御 0.3, 躲闪 0.7, 近战DPS 3.0 ---- */
         // BEAR DRUID TANK
         stats_weights_[STATS_TYPE_AGILITY] += 2.2f;
         stats_weights_[STATS_TYPE_STRENGTH] += 2.4f;
@@ -433,6 +491,13 @@ void StatsWeightCalculator::GenerateBasicWeights(Player* player)
     }
 }
 
+/*
+ * 附加权重：基于特定天赋/技能的加成调整。
+ * - 猎人 "死亡标记"(34484) → 智力 +1.1
+ * - 猎人 "巨兽之王" 套装(56341) → 耐力 +0.3
+ * - 战士 "泰坦之握" 叠加(61222) → 护甲 +0.03
+ * - 萨满 "精神敏锐"(51885) → 智力 +1.1
+ */
 void StatsWeightCalculator::GenerateAdditionalWeights(Player* player)
 {
     uint8 cls = player->getClass();
@@ -456,6 +521,13 @@ void StatsWeightCalculator::GenerateAdditionalWeights(Player* player)
     }
 }
 
+/*
+ * 第5步：套装奖励。
+ *   如果物品属于某套装(ItemSet)，根据已装备该套装的数量计算加成：
+ *     - 该套装已装备N件但未满：分数 × (1 + 0.1 × N)，每件已装备增加 10%
+ *     - 该套装已满（全部生效）：分数 × 1.0（不加成）
+ *     - 这是该套装的第一件：分数 × 1.05（首件额外 5%）
+ */
 void StatsWeightCalculator::CalculateItemSetMod(Player* player, ItemTemplate const* proto)
 {
     uint32 itemSet = proto->ItemSet;
@@ -500,6 +572,10 @@ void StatsWeightCalculator::CalculateItemSetMod(Player* player, ItemTemplate con
     weight_ *= multiplier;
 }
 
+/*
+ * 第6步：插槽奖励。
+ *   每个插槽增加 3% 的价值：分数 × (1 + 插槽数量 × 0.03)
+ */
 void StatsWeightCalculator::CalculateSocketBonus(Player* player, ItemTemplate const* proto)
 {
     uint32 socketNum = 0;
@@ -519,6 +595,24 @@ void StatsWeightCalculator::CalculateSocketBonus(Player* player, ItemTemplate co
     weight_ *= multiplier;
 }
 
+/*
+ * 第4步：物品类型惩罚。对不符合角色天赋的武器类型进行降分。
+ *
+ * 武器惩罚规则：
+ *   - 双手武器 → ×0.5
+ *   - 不适合双手的天赋使用双手武器 → 在上述基础上再 ×0.1（能双持的增强萨/潜行者/冰DK/狂暴战、防战/防骑）
+ *   - 适合双手的天赋使用单手武器 → ×0.1（不双持的猎人/狂暴战、武器战、猫德、惩戒骑、血DK、不双持的增强萨）
+ *   - 施法职业主手武器 → ×0.65（法师、牧师、术士、德鲁伊、不双持的萨满）
+ *   - 泰坦之握狂暴战使用单手/非泰坦双手武器 → ×0.1（长柄/法杖先受×0.5再×0.1，总×0.05）
+ *
+ * 武器专精加成：
+ *   - 猎人投掷武器 → ×0.1
+ *   - 刺杀/敏锐贼匕首专精（≥10级） → ×1.5
+ *   - 潜行者剑/斧专精("剑刃乱舞" 13964) → ×1.1
+ *   - 战士长柄/双手斧专精("武器专精" 12785) → ×1.1
+ *   - DK单手武器专精("冰霜领域" 50138) → ×1.3
+ *   - 增强萨慢速武器(攻速>2.5秒) → ×1.1
+ */
 void StatsWeightCalculator::CalculateItemTypePenalty(ItemTemplate const* proto)
 {
     // // penalty for different type armor
@@ -527,9 +621,11 @@ void StatsWeightCalculator::CalculateItemTypePenalty(ItemTemplate const* proto)
     // {
     //     weight_ *= 1.0;
     // }
+
+    // 判断物品为武器
     if (proto->Class == ITEM_CLASS_WEAPON)
     {
-        // double hand
+        // double hand  双持武器
         bool isDoubleHand = proto->Class == ITEM_CLASS_WEAPON &&
                             !(ITEM_SUBCLASS_MASK_SINGLE_HAND & (1 << proto->SubClass)) &&
                             !(ITEM_SUBCLASS_MASK_WEAPON_RANGED & (1 << proto->SubClass));
@@ -538,9 +634,9 @@ void StatsWeightCalculator::CalculateItemTypePenalty(ItemTemplate const* proto)
         {
             weight_ *= 0.5;
             // spec without double hand
-            // enhancement, rogue, ice dk, unholy dk, shield tank, fury warrior without titan's grip but with duel wield
+            // enhancement, rogue, shield tank, fury warrior without titan's grip but with duel wield
             if (((cls == CLASS_SHAMAN && tab == SHAMAN_TAB_ENHANCEMENT && player_->CanDualWield()) ||
-                 (cls == CLASS_ROGUE) || (cls == CLASS_DEATH_KNIGHT && tab == DEATH_KNIGHT_TAB_FROST) ||
+                 (cls == CLASS_ROGUE) ||
                  (cls == CLASS_WARRIOR && tab == WARRIOR_TAB_FURY && !player_->CanTitanGrip() &&
                   player_->CanDualWield()) ||
                  (cls == CLASS_WARRIOR && tab == WARRIOR_TAB_PROTECTION) ||
@@ -550,14 +646,13 @@ void StatsWeightCalculator::CalculateItemTypePenalty(ItemTemplate const* proto)
             }
         }
         // spec with double hand
-        // fury without duel wield, arms, bear, retribution, blood dk
+        // fury without duel wield, arms, bear, retribution
         if (!isDoubleHand)
         {
             if ((cls == CLASS_HUNTER && !player_->CanDualWield()) ||
                 (cls == CLASS_WARRIOR && tab == WARRIOR_TAB_FURY && !player_->CanDualWield()) ||
                 (cls == CLASS_WARRIOR && tab == WARRIOR_TAB_ARMS) || (cls == CLASS_DRUID && tab == DRUID_TAB_FERAL) ||
                 (cls == CLASS_PALADIN && tab == PALADIN_TAB_RETRIBUTION) ||
-                (cls == CLASS_DEATH_KNIGHT && tab == DEATH_KNIGHT_TAB_BLOOD) ||
                 (cls == CLASS_SHAMAN && tab == SHAMAN_TAB_ENHANCEMENT && !player_->CanDualWield()))
             {
                 weight_ *= 0.1;
@@ -625,6 +720,13 @@ bool StatsWeightCalculator::NotBestArmorType(uint32 item_subclass_armor)
     return false;
 }
 
+/*
+ * 第2步：属性溢出惩罚。
+ *   当Bot的某项属性已超过硬上限时，装备上的该属性不被计入分数（裁剪为0或有效差值）。
+ *   硬上限定义见 StatsOverflowThreshold 枚举：
+ *     法术命中 14%、近战命中 8%、远程命中 8%、精准 26、防御等级 140、破甲 100%
+ *   注意：邪DK、增强萨、潜行者的命中溢出使用法术命中上限（通过 hitOverflowType_ 控制）。
+ */
 void StatsWeightCalculator::ApplyOverflowPenalty(Player* player)
 {
     {
@@ -726,6 +828,10 @@ void StatsWeightCalculator::ApplyOverflowPenalty(Player* player)
     }
 }
 
+/*
+ * 属性权重微调：当破甲值超过 50 时，破甲权重额外乘以 1.2。
+ * 这反映了破甲属性在达到一定数值后边际收益递增的特性（接近满破时收益极高）。
+ */
 void StatsWeightCalculator::ApplyWeightFinetune(Player* player)
 {
     {

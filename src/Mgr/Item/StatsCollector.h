@@ -9,53 +9,55 @@
 #include "ItemTemplate.h"
 #include "SpellInfo.h"
 
+/* 装备统计属性类型枚举，共26种属性，涵盖基础属性、坦克/法系/治疗/物理DPS所需的所有属性 */
 enum StatsType : uint8
 {
-    // Basic stats
-    STATS_TYPE_AGILITY = 0,
-    STATS_TYPE_STRENGTH,
-    STATS_TYPE_INTELLECT,
-    STATS_TYPE_SPIRIT,
-    STATS_TYPE_STAMINA,
-    STATS_TYPE_HIT,
-    STATS_TYPE_CRIT,
-    STATS_TYPE_HASTE,
-    // Stats for tank
-    STATS_TYPE_ARMOR,
-    STATS_TYPE_DEFENSE,
-    STATS_TYPE_DODGE,
-    STATS_TYPE_PARRY,
-    STATS_TYPE_BLOCK_VALUE,
-    STATS_TYPE_BLOCK_RATING,
-    STATS_TYPE_RESILIENCE,
-    STATS_TYPE_HEALTH_REGENERATION,
-    // Stats for spell damage
-    STATS_TYPE_SPELL_POWER,
-    STATS_TYPE_SPELL_PENETRATION,
-    // Stats for heal
-    STATS_TYPE_HEAL_POWER,
-    STATS_TYPE_MANA_REGENERATION,
-    // Stats for physical damage and melee
-    STATS_TYPE_ATTACK_POWER,
-    STATS_TYPE_ARMOR_PENETRATION,
-    STATS_TYPE_EXPERTISE,
-    // Stats for weapon dps
-    STATS_TYPE_MELEE_DPS,
-    STATS_TYPE_RANGED_DPS,
-    // Bonus for unrecognized stats
-    STATS_TYPE_BONUS,
+    /* ---- 基础属性 ---- */
+    STATS_TYPE_AGILITY = 0,      /* 敏捷 */
+    STATS_TYPE_STRENGTH,         /* 力量 */
+    STATS_TYPE_INTELLECT,        /* 智力 */
+    STATS_TYPE_SPIRIT,           /* 精神 */
+    STATS_TYPE_STAMINA,          /* 耐力 */
+    STATS_TYPE_HIT,              /* 命中 */
+    STATS_TYPE_CRIT,             /* 暴击 */
+    STATS_TYPE_HASTE,            /* 急速 */
+    /* ---- 坦克属性 ---- */
+    STATS_TYPE_ARMOR,            /* 护甲 */
+    STATS_TYPE_DEFENSE,          /* 防御 */
+    STATS_TYPE_DODGE,            /* 躲闪 */
+    STATS_TYPE_PARRY,            /* 招架 */
+    STATS_TYPE_BLOCK_VALUE,      /* 格挡值 */
+    STATS_TYPE_BLOCK_RATING,     /* 格挡等级 */
+    STATS_TYPE_RESILIENCE,       /* 韧性 */
+    STATS_TYPE_HEALTH_REGENERATION, /* 生命回复 */
+    /* ---- 法系DPS属性 ---- */
+    STATS_TYPE_SPELL_POWER,      /* 法术强度 */
+    STATS_TYPE_SPELL_PENETRATION,/* 法术穿透 */
+    /* ---- 治疗属性 ---- */
+    STATS_TYPE_HEAL_POWER,       /* 治疗强度 */
+    STATS_TYPE_MANA_REGENERATION,/* 法力回复 */
+    /* ---- 物理DPS属性 ---- */
+    STATS_TYPE_ATTACK_POWER,     /* 攻击强度(AP) */
+    STATS_TYPE_ARMOR_PENETRATION,/* 破甲 */
+    STATS_TYPE_EXPERTISE,        /* 精准 */
+    /* ---- 武器基础属性 ---- */
+    STATS_TYPE_MELEE_DPS,        /* 近战武器DPS */
+    STATS_TYPE_RANGED_DPS,       /* 远程武器DPS */
+    /* ---- 未识别属性归入此项 ---- */
+    STATS_TYPE_BONUS,            /* 奖励属性（无法识别的属性统一归入） */
     STATS_TYPE_MAX = 26
 };
 
+/* 角色类型位掩码，用于判断Bot属于哪种职能定位（可组合） */
 enum CollectorType : uint8
 {
-    MELEE_DMG = 1,
-    MELEE_TANK = 2,
-    RANGED = 4,
-    SPELL_DMG = 8,
-    SPELL_HEAL = 16,
-    MELEE = MELEE_DMG | MELEE_TANK,
-    SPELL = SPELL_DMG | SPELL_HEAL
+    MELEE_DMG = 1,    /* 近战DPS */
+    MELEE_TANK = 2,   /* 坦克 */
+    RANGED = 4,       /* 远程物理 */
+    SPELL_DMG = 8,    /* 法系DPS */
+    SPELL_HEAL = 16,  /* 治疗 */
+    MELEE = MELEE_DMG | MELEE_TANK,  /* 近战（DPS或坦克） */
+    SPELL = SPELL_DMG | SPELL_HEAL   /* 施法者（DPS或治疗） */
 };
 
 class StatsCollector

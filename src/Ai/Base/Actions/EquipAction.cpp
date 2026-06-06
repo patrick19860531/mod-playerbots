@@ -62,6 +62,25 @@ void EquipAction::EquipItem(FindItemVisitor* visitor)
         EquipItem(*items.begin());
 }
 
+/*
+ * 武器双持与泰坦之握四层处理逻辑：
+ *
+ * 第一层：判定层（ItemUsageValue::QueryItemUsageForEquip）
+ *   判断物品用途（EQUIP/REPLACE/BAD_EQUIP），使用 equipUpgradeThreshold 阈值
+ *
+ * 第二层：执行层（EquipItem 方法 — 本方法）
+ *   独立重新计算武器分数（不使用 upgradeThreshold，直接用 > 比较），
+ *   决定具体装备到主手还是副手：
+ *     1. 计算新武器、主手、副手的分数（同样禁用 ItemSetBonus/OverflowPenalty）
+ *     2. 确定新武器的可装备位置：
+ *        - 单手 → 可主手/可副手
+ *        - 双手+泰坦之握有效武器(斧/锤/剑) → 可主手/可副手
+ *     3. 优先级1：比主手好 → 装备到主手，旧主手能放副手且比当前副手好则自动挪过去
+ *     4. 优先级2：不如主手但比副手好 → 装备到副手
+ *     5. 都不如 → 不做任何更换
+ *
+ * 戒指/饰品双槽位：两边都满时，替换分数较低者
+ */
 void EquipAction::EquipItem(Item* item)
 {
     uint8 bagIndex = item->GetBagSlot();
@@ -141,14 +160,14 @@ void EquipAction::EquipItem(Item* item)
         // bool canDualWieldOrTG = (canDualWield || (canTitanGrip && isTwoHander));
         bool canDualWieldOrTG = (canDualWield || isTwoHander);
 
-        // If this is a weapon and we can dual wield or Titan Grip, check if we can improve main/off-hand setup
+        /* 第二层：执行层。独立重新计算武器分数，直接用 > 比较确定主手/副手分配 */
         if (isWeapon && canDualWieldOrTG)
         {
             // Fetch current main hand and offhand items
             Item* mainHandItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND);
             Item* offHandItem  = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND);
 
-            // Set up the stats calculator once and reuse results for performance
+            /* 创建评分计算器，禁用套装奖励和溢出惩罚（与判定层一致） */
             StatsWeightCalculator calculator(bot);
             calculator.SetItemSetBonus(false);
             calculator.SetOverflowPenalty(false);
@@ -189,8 +208,7 @@ void EquipAction::EquipItem(Item* item)
                                     (mhProto->InventoryType == INVTYPE_2HWEAPON && mhIsValidTG));
             }
 
-            // Priority 1: Replace main hand if the new weapon is strictly better
-            // and if conditions allow (e.g. no conflicting 2H logic)
+            /* 优先级1：新武器比主手好 → 装备到主手 */
             bool betterThanMH = (newItemScore > mainHandScore);
             // If a one-handed weapon is better, we can still use it instead of a two-handed weapon
             bool mhConditionOK = (invType != INVTYPE_2HWEAPON ||
@@ -209,8 +227,8 @@ void EquipAction::EquipItem(Item* item)
                     bot->GetSession()->HandleAutoEquipItemSlotOpcode(nicePacket);
                 }
 
-                // Try moving old main hand weapon to offhand if beneficial
-                if (mainHandItem && mainHandCanGoOff && (!offHandItem || mainHandScore > offHandScore))
+                    /* 旧主手能放副手且比当前副手好 → 自动挪到副手 */
+                    if (mainHandItem && mainHandCanGoOff && (!offHandItem || mainHandScore > offHandScore))
                 {
                     const ItemTemplate* oldMHProto = mainHandItem->GetTemplate();
 
@@ -232,7 +250,7 @@ void EquipAction::EquipItem(Item* item)
                 return;
             }
 
-            // Priority 2: If not better than main hand, check if better than offhand
+            /* 如果新武器不如主手，但可放副手且比当前副手好 → 优先级2：装备到副手 */
             else if (canGoOff && newItemScore > offHandScore)
             {
                 // Equip in offhand
@@ -255,7 +273,7 @@ void EquipAction::EquipItem(Item* item)
             }
         }
 
-        // If not a special dual-wield/TG scenario or no improvement found, fall back to original logic
+        /* 非武器双槽位（戒指/饰品）：两边都满时替换分数较低者 */
         if (dstSlot == EQUIPMENT_SLOT_FINGER1 ||
             dstSlot == EQUIPMENT_SLOT_TRINKET1 ||
             (dstSlot == EQUIPMENT_SLOT_MAINHAND && canDualWield &&
@@ -271,7 +289,7 @@ void EquipAction::EquipItem(Item* item)
             {
                 if (equippedItems[1])
                 {
-                    // Both slots are full - pick the worst item to replace, but only if new item is better
+                /* 创建评分计算器用于双槽位比较，同样禁用套装奖励和溢出惩罚 */
                     StatsWeightCalculator calc(bot);
                     calc.SetItemSetBonus(false);
                     calc.SetOverflowPenalty(false);
@@ -328,6 +346,18 @@ void EquipAction::EquipItem(Item* item)
     botAI->TellMaster(out);
 }
 
+/*
+ * 自动装备升级触发 —— 在物品拾取完成或交易接受后自动执行。
+ * 遍历背包中所有物品，找出 ITEM_USAGE_EQUIP/REPLACE/BAD_EQUIP 的物品并执行装备。
+ *
+ * 触发时机：
+ *   - 战利品拾取后（"item push result" 事件）
+ *   - 交易接受后（"trade status" 事件 → TRADE_STATUS_TRADE_ACCEPT）
+ *
+ * 控制开关：AiPlayerbot.AutoEquipUpgradeLoot（默认 true）
+ *   - false 时非随机Bot不会自动升级
+ *   - 随机Bot始终启用（IsRandomBot）
+ */
 bool EquipUpgradesAction::Execute(Event event)
 {
     if (!sPlayerbotAIConfig.autoEquipUpgradeLoot && !sRandomPlayerbotMgr.IsRandomBot(bot))

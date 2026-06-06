@@ -718,21 +718,50 @@ bool RandomItemMgr::ShouldEquipWeaponForSpec(uint8 playerclass, uint8 spec, Item
     return false;
 }
 
+/*
+ * 护甲类型硬性约束 —— Bot 必须根据职业和等级穿戴对应的最优护甲类型。
+ *
+ * 各职业最优护甲等级表（WotLK规则）：
+ *   板甲  (Plate)    → 战士/圣骑 40级+
+ *   锁甲  (Mail)     → 战士/圣骑 1-39级，猎人/萨满 40级+
+ *   皮甲  (Leather)  → 猎人/萨满 1-39级，德鲁伊/潜行者（全等级）
+ *   布甲  (Cloth)    → 法师/牧师/术士（全等级，走 else 分支无限制）
+ *
+ * 特例：
+ *   - 披风(Cloak) 所有职业均可穿戴
+ *   - 盾牌(Shield) 战士/圣骑/萨满可用
+ *   - 战袍(Tabard) 所有职业均可穿戴
+ *   - 灰/白品质装备跳过属性统计过滤
+ *
+ * 注意：此方法被 ItemUsageValue::QueryItemUsageForEquip 和 InitEquipment 调用，
+ * 用于过滤候选装备池，直接排除非最优护甲类型。
+ */
 bool RandomItemMgr::CanEquipArmor(uint8 clazz, uint32 level, ItemTemplate const* proto)
 {
+    /* 战袍(Tabard)：所有职业均可穿戴，直接放行 */
     if (proto->InventoryType == INVTYPE_TABARD)
         return true;
 
+    /* 盾牌(Shield)：战士、圣骑、萨满可用 */
     if ((clazz == CLASS_WARRIOR || clazz == CLASS_PALADIN || clazz == CLASS_SHAMAN) &&
         proto->SubClass == ITEM_SUBCLASS_ARMOR_SHIELD)
         return true;
 
+    /*
+     * 板甲(Plate) 强制约束：
+     *   战士/圣骑等级 ≥ 40 → 只允许穿板甲（和披风）
+     */
     if ((clazz == CLASS_WARRIOR || clazz == CLASS_PALADIN) && level >= 40)
     {
         if (proto->SubClass != ITEM_SUBCLASS_ARMOR_PLATE && proto->InventoryType != INVTYPE_CLOAK)
             return false;
     }
 
+    /*
+     * 锁甲(Mail) 强制约束：
+     *   战士/圣骑等级 < 40 → 只允许穿锁甲（和披风）
+     *   猎人/萨满等级 ≥ 40 → 只允许穿锁甲（和披风）
+     */
     if (((clazz == CLASS_WARRIOR || clazz == CLASS_PALADIN) && level < 40) ||
         ((clazz == CLASS_HUNTER || clazz == CLASS_SHAMAN) && level >= 40))
     {
@@ -740,6 +769,11 @@ bool RandomItemMgr::CanEquipArmor(uint8 clazz, uint32 level, ItemTemplate const*
             return false;
     }
 
+    /*
+     * 皮甲(Leather) 强制约束：
+     *   猎人/萨满等级 < 40 → 只允许穿皮甲（和披风）
+     *   德鲁伊/潜行者（任意等级）→ 只允许穿皮甲（和披风）
+     */
     if (((clazz == CLASS_HUNTER || clazz == CLASS_SHAMAN) && level < 40) ||
         (clazz == CLASS_DRUID || clazz == CLASS_ROGUE))
     {
@@ -747,13 +781,43 @@ bool RandomItemMgr::CanEquipArmor(uint8 clazz, uint32 level, ItemTemplate const*
             return false;
     }
 
+    /*
+     * 布甲(Cloth) 职业：法师/牧师/术士没有强制约束（走 else 分支到此处），
+     * 他们只能穿布甲（和披风）。
+     */
+    if (clazz == CLASS_PRIEST || clazz == CLASS_MAGE || clazz == CLASS_WARLOCK)
+    {
+        if (proto->SubClass != ITEM_SUBCLASS_ARMOR_CLOTH && proto->InventoryType != INVTYPE_CLOAK)
+            return false;
+    }
+
+    /**
+     * 死亡骑士职业，只能穿板甲和披风
+     * 
+     */
+    if (clazz == CLASS_DEATHKNIGHT)
+    {
+        if (proto->SubClass != ITEM_SUBCLASS_ARMOR_PLATE && proto->InventoryType != INVTYPE_CLOAK)
+            return false;
+    }
+
+    /*
+     * 灰/白品质(Grey/White) 装备：跳过属性统计检查直接放行。
+     * 低级普通品质装备属性差异极小，没必要做属性过滤。
+     */
     if (proto->Quality <= ITEM_QUALITY_NORMAL)
         return true;
 
+    /*
+     * 绿装及以上品质：按属性统计分类(sp/ap/tank)进一步过滤。
+     * 例如法系DPS装备不能带有大量力量/敏捷等物理属性（反之亦然）。
+     * AddItemStats 将每个 ItemStat 归类到 sp/ap/tank 三个计数器，
+     * CheckItemStats 根据职业判断该属性组合是否合理。
+     */
     uint8 sp = 0, ap = 0, tank = 0;
     for (uint8 j = 0; j < MAX_ITEM_PROTO_STATS; ++j)
     {
-        // for ItemStatValue != 0
+        /* 跳过未使用的属性槽 */
         if (!proto->ItemStat[j].ItemStatValue)
             continue;
 
