@@ -178,7 +178,7 @@ void TalkToQuestGiverAction::RewardMultipleItem(Quest const* quest, Object* ques
         {
             StatsWeightCalculator calc(bot);
             uint32 best = 0;
-            float bestScore = 0;
+            float bestScore = -1.0f;
             for (uint32 id : bestIds)
             {
                 float score = calc.CalculateItem(quest->RewardChoiceItemId[id]);

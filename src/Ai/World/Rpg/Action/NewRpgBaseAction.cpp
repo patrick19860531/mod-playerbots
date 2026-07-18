@@ -455,7 +455,7 @@ uint32 NewRpgBaseAction::BestRewardIndex(Quest const* quest)
         }
         StatsWeightCalculator calc(bot);
         uint32 best = 0;
-        float bestScore = 0;
+        float bestScore = -1.0f;
         for (uint8 i = 0; i < quest->GetRewChoiceItemsCount(); ++i)
         {
             ItemUsage usage = AI_VALUE2(ItemUsage, "item usage", quest->RewardChoiceItemId[i]);
